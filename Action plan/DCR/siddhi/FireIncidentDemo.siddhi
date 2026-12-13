@@ -79,7 +79,7 @@ define stream WindWithBaseline(
 define stream WindDelta(
     incident_id string,
     wind_direction double,
-    cw_diff double
+    wind_delta double
 );
 
 define stream DirectAttackEval(
@@ -204,22 +204,22 @@ from WindWithBaseline[baseline_direction >= 0.0]
 select
     incident_id,
     wind_direction,
-    (wind_direction - baseline_direction + 360.0) % 360.0 as cw_diff
+    (wind_direction - baseline_direction + 360.0) % 360.0 as wind_delta
 insert into WindDelta;
 
-/* shortest angular shift >= 45 deg iff cw_diff is in [45, 315] */
-from WindDelta[cw_diff >= 45.0 and cw_diff <= 315.0]
+/* shortest angular shift >= 45 deg iff wind_delta is in [45, 315] */
+from WindDelta[wind_delta >= 45.0 and wind_delta <= 315.0]
 select incident_id, "ChangeInWindDirection" as action, convert(wind_direction, "string") as value
 insert into CepDetectedEvents;
 
 /* update per-incident baseline to the new confirmed wind direction */
-from WindDelta[cw_diff >= 45.0 and cw_diff <= 315.0]
+from WindDelta[wind_delta >= 45.0 and wind_delta <= 315.0]
 select incident_id, wind_direction as baseline_direction
 update or insert into WindBaseline
     set WindBaseline.baseline_direction = baseline_direction
     on WindBaseline.incident_id == incident_id;
 
-/* direct attack safety: correlate humidity (>= 15%) and flame height (<= 1.2 m) per incident */
+/* direct attack safety: correlate humidity (>= 15%) and flame height (<= 1.5 m) per incident */
 from HumidityStream as H
 left outer join DirectAttackState as S
     on H.incident_id == S.incident_id
@@ -248,8 +248,8 @@ select
     incident_id,
     humidity,
     flame_height,
-    ifThenElse(humidity >= 15 and flame_height <= 1.2, true, false) as direct_safe,
-    ifThenElse((not(prev_safe) or prev_notify) and humidity >= 15 and flame_height <= 1.2, true, false) as notify_safe
+    ifThenElse(humidity >= 15 and flame_height <= 1.5, true, false) as direct_safe,
+    ifThenElse((not(prev_safe) or prev_notify) and humidity >= 15 and flame_height <= 1.5, true, false) as notify_safe
 update or insert into DirectAttackState
     set DirectAttackState.humidity = humidity,
         DirectAttackState.flame_height = flame_height,
