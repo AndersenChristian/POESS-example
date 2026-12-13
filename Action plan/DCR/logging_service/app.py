@@ -15,6 +15,44 @@ EVENT_STORE = XES_DIR / "events.json"
 XES_FILE = XES_DIR / "process_log.xes"
 
 
+def build_event_label_map() -> dict[str, str]:
+    """Map DCR Graph event IDs to their exact display labels (Action plan To-Be rev 0.18)."""
+    return {
+        "ArriveOnScene": "Arrive on scene",
+        "SurveyForFire": "Survey for fire",
+        "IdentifySpreadingPaths": "Identify spreading paths",
+        "ChangeInWindDirection": "Change in wind direction",
+        "Humidity": "Change in humidity (crosses 15%)",
+        "BreachesControlLine": "Breaches control line",
+        "OccursBehindCrew": "Occurs behind crew",
+        "EvacuateCrewToSafeZone": "Evacuate crew to safe zone",
+        "FlameHeight": "Change in flame height",
+        "StopDirectAttack": "Stop Direct Attack",
+        "StopIndirectAttack": "Stop Indirect Attack",
+        "DrawUnitsOnMap": "Draw units on map",
+        "DistanceToFire": "Establish Safe zones",
+        "EstablishEscapeRoutes": "Establish Escape routes",
+        "EstablishSecureCommunicationSystem": "Establish secure communication system",
+        "EstablishAnchorPoint": "Establish Anchor point",
+        "EstablishLookouts": "Establish lookouts",
+        "SetupSensors": "Setup Sensors",
+        "ConductRiskAssessment": "Conduct risk assessment",
+        "DefineMMI": "Define MMI",
+        "ChooseAttackMethod": "Choose attack method",
+        "InitiateIndirectAttack": "Initiate Indirect attack",
+        "EstablishControlLine": "Establish control line",
+        "InitiateDirectAttack": "Initiate direct attack",
+        "DirectAttackBecomesSafe": "DirectAttackBecomesSafe",
+    }
+
+
+EVENT_LABELS = build_event_label_map()
+
+
+def resolve_event_label(event_name: str) -> str:
+    return EVENT_LABELS.get(event_name, event_name)
+
+
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -117,7 +155,9 @@ def build_xes(events):
 
         for event in case_events:
             event_el = ET.SubElement(trace, "event")
-            ET.SubElement(event_el, "string", {"key": "concept:name", "value": str(event.get("event", "unknown"))})
+            raw_event = str(event.get("event", "unknown"))
+            ET.SubElement(event_el, "string", {"key": "concept:name", "value": resolve_event_label(raw_event)})
+            ET.SubElement(event_el, "string", {"key": "event_id", "value": raw_event})
             ET.SubElement(event_el, "date", {"key": "time:timestamp", "value": str(event.get("timestamp", utc_now_iso()))})
             ET.SubElement(event_el, "string", {"key": "org:resource", "value": str(event.get("role", "system"))})
 
@@ -174,4 +214,4 @@ def log_event():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5010)
+    app.run(host="0.0.0.0", port=5010, threaded=False)
