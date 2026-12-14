@@ -6,9 +6,7 @@ import xml.etree.ElementTree as ET
 
 app = Flask(__name__)
 
-LOG_DIR = Path("/logs")
 XES_DIR = Path("/XES")
-LOG_DIR.mkdir(parents=True, exist_ok=True)
 XES_DIR.mkdir(parents=True, exist_ok=True)
 
 EVENT_STORE = XES_DIR / "events.json"
@@ -16,7 +14,6 @@ XES_FILE = XES_DIR / "process_log.xes"
 
 
 def build_event_label_map() -> dict[str, str]:
-    """Map DCR Graph event IDs to their exact display labels (Action plan To-Be rev 0.18)."""
     return {
         "ArriveOnScene": "Arrive on scene",
         "SurveyForFire": "Survey for fire",
@@ -53,47 +50,20 @@ def resolve_event_label(event_name: str) -> str:
     return EVENT_LABELS.get(event_name, event_name)
 
 
-def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
 def normalize_event_payload(data):
-    payload = data.get("event") if isinstance(data, dict) and "event" in data and isinstance(data["event"], dict) else data
-
-    if isinstance(payload, str):
-        try:
-            payload = json.loads(payload)
-        except (TypeError, ValueError):
-            payload = {}
-
-    event_name = payload.get("event") or payload.get("activity") or payload.get("name") or "unknown"
-    timestamp = payload.get("timestamp") or utc_now_iso()
-    case_id = payload.get("case_id") or payload.get("case") or payload.get("trace_id") or "UNKNOWN_CASE"
-    order_id = payload.get("order_id")
-    role = payload.get("role") or payload.get("user") or payload.get("actor") or "system"
-    error = payload.get("error")
+    payload = data["event"] if isinstance(data.get("event"), dict) else data
     payload_data = payload.get("payload") or {}
-
     if isinstance(payload_data, str):
-        try:
-            payload_data = json.loads(payload_data)
-        except (TypeError, ValueError):
-            payload_data = {"raw": payload_data}
+        payload_data = json.loads(payload_data)
 
     return {
-        "case_id": str(case_id),
-        "order_id": str(order_id) if order_id is not None else "",
-        "event": str(event_name),
-        "timestamp": str(timestamp),
-        "role": str(role),
-        "error": str(error) if error is not None else "",
+        "case_id": str(payload["case_id"]),
+        "event": str(payload["event"]),
+        "timestamp": str(payload.get("timestamp") or datetime.now(timezone.utc).isoformat()),
+        "role": str(payload.get("role") or "system"),
+        "error": str(payload.get("error") or ""),
         "payload": payload_data,
     }
-
-
-def write_json_store(events):
-    with open(EVENT_STORE, "w", encoding="utf-8") as f:
-        json.dump(events, f, indent=2)
 
 
 def build_xes(events):
@@ -106,33 +76,9 @@ def build_xes(events):
         },
     )
 
-    ET.SubElement(
-        root,
-        "extension",
-        {
-            "name": "concept",
-            "prefix": "concept",
-            "uri": "http://www.xes-standard.org/concept.xesext",
-        },
-    )
-    ET.SubElement(
-        root,
-        "extension",
-        {
-            "name": "time",
-            "prefix": "time",
-            "uri": "http://www.xes-standard.org/time.xesext",
-        },
-    )
-    ET.SubElement(
-        root,
-        "extension",
-        {
-            "name": "org",
-            "prefix": "org",
-            "uri": "http://www.xes-standard.org/org.xesext",
-        },
-    )
+    ET.SubElement(root, "extension", {"name": "concept", "prefix": "concept", "uri": "http://www.xes-standard.org/concept.xesext"})
+    ET.SubElement(root, "extension", {"name": "time", "prefix": "time", "uri": "http://www.xes-standard.org/time.xesext"})
+    ET.SubElement(root, "extension", {"name": "org", "prefix": "org", "uri": "http://www.xes-standard.org/org.xesext"})
 
     global_trace = ET.SubElement(root, "global", {"scope": "trace"})
     ET.SubElement(global_trace, "string", {"key": "concept:name", "value": "name"})
@@ -146,67 +92,38 @@ def build_xes(events):
 
     grouped = {}
     for event in events:
-        case_id = event.get("case_id", "UNKNOWN_CASE")
-        grouped.setdefault(case_id, []).append(event)
+        grouped.setdefault(event["case_id"], []).append(event)
 
     for case_id, case_events in grouped.items():
         trace = ET.SubElement(root, "trace")
-        ET.SubElement(trace, "string", {"key": "concept:name", "value": str(case_id)})
+        ET.SubElement(trace, "string", {"key": "concept:name", "value": case_id})
 
         for event in case_events:
             event_el = ET.SubElement(trace, "event")
-            raw_event = str(event.get("event", "unknown"))
+            raw_event = event["event"]
             ET.SubElement(event_el, "string", {"key": "concept:name", "value": resolve_event_label(raw_event)})
             ET.SubElement(event_el, "string", {"key": "event_id", "value": raw_event})
-            ET.SubElement(event_el, "date", {"key": "time:timestamp", "value": str(event.get("timestamp", utc_now_iso()))})
-            ET.SubElement(event_el, "string", {"key": "org:resource", "value": str(event.get("role", "system"))})
+            ET.SubElement(event_el, "date", {"key": "time:timestamp", "value": event["timestamp"]})
+            ET.SubElement(event_el, "string", {"key": "org:resource", "value": event["role"]})
+            ET.SubElement(event_el, "string", {"key": "case_id", "value": case_id})
 
-            if event.get("order_id"):
-                ET.SubElement(event_el, "string", {"key": "order_id", "value": str(event["order_id"])})
-            if event.get("case_id"):
-                ET.SubElement(event_el, "string", {"key": "case_id", "value": str(event["case_id"])})
-            if event.get("error"):
-                ET.SubElement(event_el, "string", {"key": "error", "value": str(event["error"])})
+            if event["error"]:
+                ET.SubElement(event_el, "string", {"key": "error", "value": event["error"]})
 
-            payload = event.get("payload") or {}
-            if isinstance(payload, str):
-                try:
-                    payload = json.loads(payload)
-                except (TypeError, ValueError):
-                    payload = {"raw": payload}
-
-            if isinstance(payload, dict):
-                for key, value in payload.items():
-                    if value is None:
-                        continue
+            for key, value in event["payload"].items():
+                if value is not None:
                     ET.SubElement(event_el, "string", {"key": f"payload:{key}", "value": str(value)})
-            elif payload is not None:
-                ET.SubElement(event_el, "string", {"key": "payload:raw", "value": str(payload)})
 
     ET.indent(root)
-    tree = ET.ElementTree(root)
-    tree.write(XES_FILE, encoding="utf-8", xml_declaration=True)
+    ET.ElementTree(root).write(XES_FILE, encoding="utf-8", xml_declaration=True)
 
 
 @app.route("/log", methods=["POST"])
 def log_event():
-    data = request.get_json(silent=True) or {}
-    if not data:
-        return jsonify({"status": "invalid", "message": "No JSON payload received"}), 400
-
-    event = normalize_event_payload(data)
-
-    try:
-        if EVENT_STORE.exists():
-            with open(EVENT_STORE, "r", encoding="utf-8") as f:
-                events = json.load(f)
-        else:
-            events = []
-    except (json.JSONDecodeError, OSError):
-        events = []
-
+    event = normalize_event_payload(request.get_json())
+    events = json.loads(EVENT_STORE.read_text(encoding="utf-8")) if EVENT_STORE.exists() else []
     events.append(event)
-    write_json_store(events)
+    EVENT_STORE.write_text(json.dumps(events, indent=2), encoding="utf-8")
     build_xes(events)
 
     print(f"[XES] Logged event={event['event']} case_id={event['case_id']} ts={event['timestamp']}", flush=True)

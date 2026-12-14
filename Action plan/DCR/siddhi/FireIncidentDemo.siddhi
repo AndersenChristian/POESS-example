@@ -20,7 +20,7 @@ define stream ActorStream(incident_id string, action string, value string);
 )
 define stream HumidityStream(incident_id string, humidity int);
 
-/* Wind sensor (azimuth in degrees clockwise from North, 0-359) */
+/* Wind sensor (degrees, 0-359) */
 @source(
     type='http',
     receiver.url="http://0.0.0.0:7071/wind",
@@ -129,13 +129,6 @@ define stream ExecuteEventOut(incident_id string, case_id string, action string,
 define stream ExecuteEventOutAttempt(incident_id string, case_id string, action string, value string);
 
 
-@sink(type='http',
-      publisher.url='http://microservice:5001/get_available_actions',
-      method='POST',
-      @map(type='json'))
-define stream GetAvailableActionsOut(incident_id string, case_id string);
-define stream GetAvailableActionsOutAttempt(incident_id string, case_id string);
-
 define stream ErrorStream(incident_id string, error string);
 
 /* -----------------------------
@@ -159,7 +152,7 @@ define stream Logging(
 
 /* CEP */
 
-/* initialize sensor data once per incident so the first reading checks threshold */
+/* seed initial humidity once per incident */
 from ActorStream[action == "SetupSensors"] as A
 left outer join DirectAttackState as S
     on A.incident_id == S.incident_id
@@ -182,7 +175,7 @@ begin
     insert into CepDetectedEvents;
 end;
 
-/* wind direction: per-incident baseline in azimuth degrees (0-360), threshold >= 45 deg */
+/* wind direction (baseline + 45 deg shift) */
 from WindStream as W
 left outer join WindBaseline as B
     on W.incident_id == B.incident_id
@@ -192,14 +185,14 @@ select
     ifThenElse(B.incident_id is null, -1.0, B.baseline_direction) as baseline_direction
 insert into WindWithBaseline;
 
-/* first wind reading for an incident sets the initial baseline */
+/* set initial baseline */
 from WindWithBaseline[baseline_direction < 0.0]
 select incident_id, wind_direction as baseline_direction
 update or insert into WindBaseline
     set WindBaseline.baseline_direction = baseline_direction
     on WindBaseline.incident_id == incident_id;
 
-/* subsequent readings: compute clockwise angular delta in [0, 360) from baseline */
+/* delta from baseline */
 from WindWithBaseline[baseline_direction >= 0.0]
 select
     incident_id,
@@ -207,19 +200,19 @@ select
     (wind_direction - baseline_direction + 360.0) % 360.0 as wind_delta
 insert into WindDelta;
 
-/* shortest angular shift >= 45 deg iff wind_delta is in [45, 315] */
+/* trigger on >= 45 deg shift */
 from WindDelta[wind_delta >= 45.0 and wind_delta <= 315.0]
 select incident_id, "ChangeInWindDirection" as action, convert(wind_direction, "string") as value
 insert into CepDetectedEvents;
 
-/* update per-incident baseline to the new confirmed wind direction */
+/* update baseline */
 from WindDelta[wind_delta >= 45.0 and wind_delta <= 315.0]
 select incident_id, wind_direction as baseline_direction
 update or insert into WindBaseline
     set WindBaseline.baseline_direction = baseline_direction
     on WindBaseline.incident_id == incident_id;
 
-/* direct attack safety: correlate humidity (>= 15%) and flame height (<= 1.5 m) per incident */
+/* direct attack safety (humidity >= 15 and flame height <= 1.5) */
 from HumidityStream as H
 left outer join DirectAttackState as S
     on H.incident_id == S.incident_id
@@ -242,7 +235,7 @@ select
     ifThenElse(S.incident_id is null, false, S.notify_safe) as prev_notify
 insert into DirectAttackEval;
 
-/* update per-incident safety state; flag notify_safe only on unsafe -> safe transition */
+/* track safe/unsafe state */
 from DirectAttackEval
 select
     incident_id,
@@ -257,7 +250,7 @@ update or insert into DirectAttackState
         DirectAttackState.notify_safe = notify_safe
     on DirectAttackState.incident_id == incident_id;
 
-/* emit DirectAttackBecomesSafe strictly after DCR confirms the recovering Humidity/FlameHeight event */
+/* fire DirectAttackBecomesSafe after DCR confirms the update */
 from MiddlemanStream[(event == "Humidity" or event == "FlameHeight") and (error == "" or error is null)] as M
 join DirectAttackState as S
     on M.incident_id == S.incident_id and S.notify_safe == true
